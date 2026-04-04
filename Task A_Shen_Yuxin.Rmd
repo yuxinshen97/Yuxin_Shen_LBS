@@ -1,0 +1,462 @@
+---
+title: "Code"
+author: "Yuxin Shen"
+date: "2026-04-03"
+output: html_document
+---
+
+```{r}
+# Task 1
+## Q1 a
+# install and library package
+install.packages("eurostat")
+install.packages("dplyr")
+install.packages("stringr")
+install.packages("ggplot2")
+install.packages("readr")
+library(eurostat)
+library(tidyverse)
+library(janitor)
+library(scales)
+library(patchwork)
+
+# add date (I download data by package)
+y_raw <- get_eurostat("nama_10_a10", time_format = "num")
+l_raw <- get_eurostat("nama_10_a10_e", time_format = "num")
+k_raw <- get_eurostat("nama_10_nfa_st", time_format = "num")
+names(y_raw)
+names(l_raw)
+names(k_raw)
+head(y_raw)
+head(l_raw)
+head(k_raw)
+
+# clean Y
+sort(unique(y_raw$unit))
+sort(unique(y_raw$na_item))
+
+countries <- c("DE", "ES", "PT", "AT", "NL")
+years <- 2000:2023
+sectors <- c("TOTAL", "A", "C", "F", "J", "K", "L")
+
+y <- subset(
+  y_raw,
+  geo %in% countries &
+    TIME_PERIOD %in% years &
+    nace_r2 %in% sectors &
+    unit == "CP_MEUR" &
+    na_item == "B1G",
+  select = c("geo", "TIME_PERIOD", "nace_r2", "values")
+)
+
+names(y) <- c("geo", "year", "sector", "Y")
+
+head(y)
+dim(y)
+
+#clean L
+l <- subset(
+  l_raw,
+  geo %in% countries &
+    TIME_PERIOD %in% years &
+    nace_r2 %in% sectors &
+    unit == "THS_HW" &
+    na_item == "EMP_DC",
+  select = c("geo", "TIME_PERIOD", "nace_r2", "values")
+)
+
+names(l) <- c("geo", "year", "sector", "L")
+
+head(l)
+dim(l)
+
+## clean K
+sort(unique(k_raw$unit))
+sort(unique(k_raw$asset10))
+k <- subset(
+  k_raw,
+  geo %in% countries &
+    TIME_PERIOD %in% years &
+    nace_r2 %in% sectors &
+    unit == "CRC_MEUR" &
+    asset10 == "N11N",
+  select = c("geo", "TIME_PERIOD", "nace_r2", "values")
+)
+
+names(k) <- c("geo", "year", "sector", "K")
+
+head(k)
+dim(k)
+summary(k$K) 
+
+# merge three table
+tfp <- merge(y, l, by = c("geo", "year", "sector"), all = FALSE)
+tfp <- merge(tfp, k, by = c("geo", "year", "sector"), all = FALSE)
+
+dim(tfp)
+head(tfp)
+
+# parameters given by quenstion
+alpha <- 0.33
+
+# compute TFP level
+tfp$A <- tfp$Y / (tfp$K^alpha * tfp$L^(1 - alpha))
+
+tfp <- tfp[order(tfp$geo, tfp$sector, tfp$year), ]
+
+# annual TFP growth = log difference * 100
+tfp$tfp_growth <- ave(
+  tfp$A,
+  interaction(tfp$geo, tfp$sector),
+  FUN = function(x) c(NA, 100 * diff(log(x)))
+)
+
+# keep only total economy
+tfp_total <- subset(tfp, sector == "TOTAL")
+
+dim(tfp_total)
+head(tfp_total)
+
+#output-weighted aggregate
+agg <- do.call(
+  rbind,
+  lapply(split(tfp_total, tfp_total$year), function(df) {
+    df <- df[!is.na(df$tfp_growth), ]
+    if (nrow(df) == 0) return(NULL)
+    
+    w <- df$Y / sum(df$Y)
+    
+    data.frame(
+      year = df$year[1],
+      agg_tfp_growth = sum(w * df$tfp_growth)
+    )
+  })
+)
+
+head(agg)
+summary(agg$agg_tfp_growth)
+
+mean_agg <- mean(agg$agg_tfp_growth, na.rm = TRUE)
+mean_agg
+
+#draw PLOT
+p1 <- ggplot() +
+  geom_line(
+    data = tfp_total[!is.na(tfp_total$tfp_growth), ],
+    aes(x = year, y = tfp_growth, group = geo, color = geo),
+    linewidth = 0.8,
+    alpha = 0.7
+  ) +
+  geom_line(
+  data = agg,
+  aes(x = year, y = agg_tfp_growth),
+  color = "black",
+  linewidth = 1.8
+) +
+  labs(
+    title = "Annual TFP Growth: Total Economy",
+    subtitle = paste0("Output-weighted aggregate mean growth (2001–2023): ",
+                      round(mean_agg, 2), "%"),
+    x = "Year",
+    y = "TFP growth (%)",
+    color = "Country"
+  ) +
+  scale_x_continuous(breaks = seq(2000, 2023, by = 5)) +
+  theme_classic(base_size = 15) +
+  theme(
+    plot.title = element_text(face = "bold", size = 20),
+    plot.subtitle = element_text(size = 13),
+    axis.title = element_text(size = 15),
+    axis.text = element_text(size = 12),
+    legend.position = "right",
+    legend.title = element_text(face = "bold")
+  )
+
+print(p1)
+ggsave("tfp_total_growth_clean.png", p1, width = 10, height = 6, dpi = 300)
+
+write.csv(tfp, "tfp_all_sectors_2000_2023.csv", row.names = FALSE)
+write.csv(tfp_total, "tfp_total_2000_2023.csv", row.names = FALSE)
+write.csv(agg, "tfp_aggregate_total_2001_2023.csv", row.names = FALSE)
+
+summary_tab <- data.frame(
+  statistic = "Mean output-weighted aggregate TFP growth",
+  period = "2001-2023",
+  value_percent = round(mean_agg, 3)
+)
+
+write.csv(summary_tab, "summary_tfp_table.csv", row.names = FALSE)
+
+##Q1 C
+#Construct sector-level aggregate
+agg_sector <- do.call(
+  rbind,
+  lapply(split(tfp, list(tfp$sector, tfp$year)), function(df) {
+    
+    df <- df[!is.na(df$tfp_growth), ]
+    if (nrow(df) == 0) return(NULL)
+    
+    w <- df$Y / sum(df$Y)
+    
+    data.frame(
+      sector = df$sector[1],
+      year = df$year[1],
+      agg_tfp_growth = sum(w * df$tfp_growth)
+    )
+  })
+)
+
+recession_years <- c(2009, 2020)
+
+sector_summary <- aggregate(
+  agg_tfp_growth ~ sector,
+  data = agg_sector_plot,
+  FUN = function(x) round(mean(x, na.rm = TRUE), 3)
+)
+
+sector_summary
+write.csv(sector_summary, "summary_sectoral_tfp_growth.csv", row.names = FALSE)
+
+# draw multi panel
+# keep only requested sectors
+
+sector_keep <- c("A", "C", "F", "J", "K", "L")
+
+tfp_sector_plot <- subset(
+  tfp,
+  !is.na(tfp_growth) & sector %in% sector_keep
+)
+
+agg_sector_plot <- subset(
+  agg_sector,
+  sector %in% sector_keep
+)
+
+# force all five countries to appear in the legend
+tfp_sector_plot$geo <- factor(
+  tfp_sector_plot$geo,
+  levels = c("AT", "DE", "ES", "NL", "PT")
+)
+
+recession_df <- data.frame(
+  xmin = c(2008.8, 2020.1),
+  xmax = c(2009.2, 2020.6)
+)
+
+p_sector2 <- ggplot() +
+  geom_rect(
+    data = recession_df,
+    aes(xmin = xmin, xmax = xmax, ymin = -Inf, ymax = Inf),
+    inherit.aes = FALSE,
+    fill = "grey70",
+    alpha = 0.06
+  ) +
+  geom_line(
+    data = tfp_sector_plot,
+    aes(x = year, y = tfp_growth, color = geo, group = geo),
+    linewidth = 0.65,
+    alpha = 0.45
+  ) +
+  geom_line(
+    data = agg_sector_plot,
+    aes(x = year, y = agg_tfp_growth),
+    color = "grey35",
+    linewidth = 2.1
+  ) +
+  geom_line(
+    data = agg_sector_plot,
+    aes(x = year, y = agg_tfp_growth),
+    color = "black",
+    linewidth = 1.3
+  ) +
+  facet_wrap(~sector, ncol = 3, scales = "free_y") +
+  labs(
+    title = "Sectoral TFP Growth and Recession Periods",
+    subtitle = "Colored lines show country-level TFP growth; black line shows the output-weighted aggregate",
+    x = "Year",
+    y = "TFP growth (%)",
+    color = "Country"
+  ) +
+  scale_x_continuous(
+    breaks = seq(2000, 2023, by = 5),
+    expand = expansion(mult = c(0.01, 0.02))
+  ) +
+  scale_color_brewer(
+    palette = "Set2",
+    drop = FALSE
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    plot.title = element_text(face = "bold", size = 20, hjust = 0),
+    plot.subtitle = element_text(size = 12.5),
+    axis.title = element_text(face = "bold", size = 14),
+    axis.text = element_text(size = 11, color = "black"),
+    strip.text = element_text(face = "bold", size = 13),
+    legend.position = "right",
+    legend.title = element_text(face = "bold", size = 13),
+    legend.text = element_text(size = 12),
+    panel.grid.minor = element_blank(),
+    panel.grid.major.x = element_blank(),
+    panel.grid.major.y = element_line(linewidth = 0.3, color = "grey82")
+  )
+
+print(p_sector2)
+
+ggsave("figure_sectoral_tfp_recessions.png", p_sector2, width = 11, height = 7.5, dpi = 300)
+
+#Q1 ended
+```
+
+```{r}
+##Q2 a
+ext_raw <- get_eurostat("ext_tec09", time_format = "num")
+names(ext_raw)
+head(ext_raw)
+
+sort(unique(ext_raw$unit))
+sort(unique(ext_raw$stk_flow))
+sort(unique(ext_raw$nace_r2))
+sort(unique(ext_raw$partner))
+names(ext_raw)
+
+countries <- c("DE", "ES", "PT", "AT", "NL")
+sectors <- c("TOTAL", "A", "C", "F", "J", "K", "L")
+years_q2 <- 2012:2023
+
+# clean exports
+exports <- subset(
+  ext_raw,
+  geo %in% countries &
+    TIME_PERIOD %in% years_q2 &
+    nace_r2 %in% sectors &
+    stk_flow == "EXP" &
+    partner == "WORLD" &
+    unit == "THS_EUR",
+  select = c("geo", "TIME_PERIOD", "nace_r2", "values")
+)
+
+names(exports) <- c("geo", "year", "sector", "exports_ths_eur")
+
+# convert thousand euro to million euro
+exports$exports <- exports$exports_ths_eur / 1000
+
+head(exports)
+dim(exports)
+summary(exports$exports)
+
+# check uniqueness
+any(duplicated(exports[, c("geo", "year", "sector")]))
+
+# merge with output from Q1
+y_q2 <- subset(y, year %in% years_q2)
+
+q2 <- merge(
+  y_q2,
+  exports[, c("geo", "year", "sector", "exports")],
+  by = c("geo", "year", "sector"),
+  all = FALSE
+)
+
+# check uniqueness again
+any(duplicated(q2[, c("geo", "year", "sector")]))
+
+# exports as a percentage of output
+q2$export_share_pct <- 100 * q2$exports / q2$Y
+
+head(q2)
+dim(q2)
+summary(q2$export_share_pct)
+
+# descriptive statistics
+export_share_stats <- data.frame(
+  Statistic = c("N", "Mean", "SD", "Min", "P25", "Median", "P75", "Max"),
+  Value = c(
+    sum(!is.na(q2$export_share_pct)),
+    mean(q2$export_share_pct, na.rm = TRUE),
+    sd(q2$export_share_pct, na.rm = TRUE),
+    min(q2$export_share_pct, na.rm = TRUE),
+    quantile(q2$export_share_pct, 0.25, na.rm = TRUE),
+    median(q2$export_share_pct, na.rm = TRUE),
+    quantile(q2$export_share_pct, 0.75, na.rm = TRUE),
+    max(q2$export_share_pct, na.rm = TRUE)
+  )
+)
+
+export_share_stats
+
+##Q2 b
+# keep only needed variables from Q1
+tfp_q2 <- subset(
+  tfp,
+  year %in% years_q2,
+  select = c("geo", "year", "sector", "A")
+)
+
+# merge productivity with export share
+q2b <- merge(
+  q2,
+  tfp_q2,
+  by = c("geo", "year", "sector"),
+  all = FALSE
+)
+
+# construct log productivity
+q2b$logA <- log(q2b$A)
+
+head(q2b)
+dim(q2b)
+summary(q2b$logA)
+summary(q2b$export_share_pct)
+
+# keep complete observations for plotting
+q2b_plot <- subset(q2b, !is.na(logA) & !is.na(export_share_pct))
+
+dim(q2b_plot)
+summary(q2b_plot$logA)
+summary(q2b_plot$export_share_pct)
+
+
+q2b_total <- subset(q2b_plot, sector == "TOTAL")
+
+fig_total <- ggplot(q2b_total, aes(x = export_share_pct, y = logA)) +
+  geom_point(alpha = 0.7) +
+  geom_smooth(method = "lm", se = FALSE) +
+  labs(
+    title = "Log Productivity and Export Share: Total Economy",
+    x = "Exports as a Percentage of Output (%)",
+    y = "Log TFP"
+  ) +
+  theme_minimal()
+
+fig_total
+
+ggsave("q2b_total.png", fig_total, width = 8, height = 5, dpi = 300)
+
+q2b_sector <- subset(q2b_plot, sector %in% c("A", "C", "F", "J", "K", "L"))
+
+fig_sector <- ggplot(q2b_sector, aes(x = export_share_pct, y = logA)) +
+  geom_point(alpha = 0.6) +
+  geom_smooth(method = "lm", se = FALSE) +
+  facet_wrap(~ sector, scales = "free") +
+  labs(
+    title = "Log Productivity and Export Share by Sector",
+    x = "Exports as a Percentage of Output (%)",
+    y = "Log TFP"
+  ) +
+  theme_minimal()
+
+fig_sector
+
+ggsave("q2b_sector.png", fig_sector, width = 10, height = 7, dpi = 300)
+
+##Q3 a
+
+# keep complete observations
+q3 <- subset(q2b, !is.na(logA) & !is.na(export_share_pct))
+
+# baseline FE regression
+reg1 <- feols(logA ~ export_share_pct | geo + sector + year, data = q3)
+
+summary(reg1, se = "iid")
+```
+
